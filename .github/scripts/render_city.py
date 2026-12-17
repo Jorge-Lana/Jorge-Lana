@@ -4,9 +4,11 @@ No API requests, credentials, scripts or external assets. Heights retain the
 upstream logarithmic weekly peak scale; they cannot recover exact weekly counts.
 """
 
+import math
 import re
 import sys
 import xml.etree.ElementTree as ET
+from itertools import takewhile
 from pathlib import Path
 
 
@@ -43,8 +45,14 @@ def load_activity(source: Path) -> tuple[list[int], int]:
     return heights, int(totals[0])
 
 
+REAR_ROAD, FRONT_ROAD = 0, 315
+SCALE_X, SCALE_Y = .94, .33
+GOLD = "#ffcb77"
+MINT = "#65f7dc"
+
+
 def project(u: float, v: float, z: float = 0) -> tuple[float, float]:
-    return 480 + (u - v) * 0.85, 278 + (u + v) * 0.35 - z
+    return 486 + (u - v) * SCALE_X, 265 + (u + v) * SCALE_Y - z
 
 
 def points(vertices) -> str:
@@ -56,150 +64,317 @@ def polygon(vertices, fill: str, extra: str = "") -> str:
 
 
 def world_line(start, end, color: str, width: float = 1, extra: str = "") -> str:
-    x1, y1 = project(*start)
-    x2, y2 = project(*end)
-    return f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="{color}" stroke-width="{width}" {extra}/>'
+    segment = points([project(*start), project(*end)])
+    return f'<path d="M{segment}" stroke="{color}" stroke-width="{width}" {extra}/>'
 
 
-def tower(u: float, v: float, height: float, week: int) -> str:
-    w, d = 28, 38
-    roof = [project(u, v, height), project(u+w, v, height), project(u+w, v+d, height), project(u, v+d, height)]
-    a, b, c, e = roof
-    B, C, D = project(u+w, v), project(u+w, v+d), project(u, v+d)
+def rectangle(u, v, w, d, z=0):
+    return [project(u, v, z), project(u+w, v, z), project(u+w, v+d, z), project(u, v+d, z)]
+
+
+def block(u, v, w, d, bottom, top, left, right, roof) -> str:
+    """Draw just the two visible faces and the roof of a solid."""
+    _, b, c, e = rectangle(u, v, w, d, bottom)
+    rim = rectangle(u, v, w, d, top)
+    return (polygon([e, c, rim[2], rim[3]], left)
+            + polygon([b, c, rim[2], rim[1]], right)
+            + polygon(rim, roof))
+
+
+def peak_color(intensity: int) -> str:
+    if not intensity:
+        return "#364668"
+    if intensity < 55:
+        return "#ab9bff"
+    if intensity < 100:
+        return "#70caff"
+    return MINT
+
+
+def windows(u, v, w, d, height, week, style, accent) -> str:
+    """Batch panes by lighting circuit so dense calendars stay small."""
+    panes = [[], [], [], []]
+    floors = max(2, int((height - 6) / 8))
+    for face, span in enumerate((w, d)):
+        columns = (4, 2, 3, 5)[style]
+        pitch = (span - 4) / columns
+        for floor in range(floors):
+            z = 6 + floor * (height - 9) / floors
+            for col in range(columns):
+                position = 2 + col * pitch
+                if face:
+                    x, y = project(u+w, v+position, z)
+                else:
+                    x, y = project(u+position, v+d, z)
+                # Keep the pane edges parallel to the world axes.
+                width = pitch * (.52, .85, .7, .46)[style]
+                height_px = (4, 2.7, 3.5, 5.2)[style]
+                dx = width * (-SCALE_X if face else SCALE_X)
+                dy = width * SCALE_Y
+                code = (week*17 + floor*11 + col*7 + face*3 + floor*col) % 19
+                circuit = 0 if code < 9 else 1 if code < 15 else 2 if code < 18 else 3
+                panes[circuit].append(f"M{x:.1f},{y:.1f}v-{height_px}l{dx:.1f},{dy:.1f}v{height_px}Z")
+    return "".join(
+        f'<path d="{"".join(group)}" fill="{color}" {attrs}/>'
+        for group, color, attrs in zip(
+            panes, ("#101432", accent, "#e3efff", "#ffca8c"),
+            ('opacity=".68"', '', f'class="light window" style="animation-delay:-{week%13}s"', '')
+        ) if group
+    )
+
+
+def tower(u: float, v: float, height: float, week: int, accent: str) -> str:
+    # Fit a service penthouse, a glass crown or a stepped roof inside the
+    # same activity-derived height. Aerials are decorative.
+    style = week % 4
+    w, d = ((29, 29), (31, 37), (30, 32), (23, 35))[style]
+    u, v = u + (30-w)/2, v + (38-d)/2
+    body = height - min(height*.26, (6, 3, 19, 10)[style])
     parts = [
-        polygon([project(u+8, v+8), project(u+w+24, v+8), project(u+w+50, v+d+28), project(u+32, v+d+28)], "#020713", 'opacity="0.5"'),
-        polygon([b, c, C, B], "#192c50", 'stroke="#30496c" stroke-width="0.6"'),
-        polygon([c, e, D, C], "#26385f", 'stroke="#3b5078" stroke-width="0.6"'),
-        polygon(roof, "#40527a", 'stroke="#8b9fcb" stroke-width="0.7"'),
+        polygon([project(u, v+d), project(u+w, v), project(u+w+16, v+15),
+                 project(u+w+13, v+d+7), project(u+14, v+d+7)], "#060b21", 'opacity=".6"'),
+        block(u, v, w, d, 0, body, "url(#glass)", "url(#shade)", "#566498"),
+        windows(u, v, w, d, body, week, style, accent),
+        world_line((u+w, v+d, 0), (u+w, v+d, body), "#758ad0", .9),
+        polygon(rectangle(u, v, w, d, body), "none", f'stroke="{accent}" stroke-width="1.6"'),
     ]
-    floors = max(1, min(10, int(height / 14)))
-    for floor in range(floors):
-        z = 8 + floor * (height - 16) / max(floors, 1)
-        for column in range(3):
-            lit = (week * 3 + floor + column * 5) % 7 != 0
-            color = ("#8de9ee" if (week + floor) % 3 else "#b8a8ff") if lit else "#13233f"
-            extra = f'class="light window" style="animation-delay:-{(week+floor+column)%17}s"' if lit else ""
-            x = u + 4 + column * 7
-            y = v + 5 + column * 10
-            parts.append(polygon([project(x, v+d+.2, z), project(x+3, v+d+.2, z), project(x+3, v+d+.2, z+4), project(x, v+d+.2, z+4)], color, extra))
-            parts.append(polygon([project(u+w+.2, y, z), project(u+w+.2, y+4, z), project(u+w+.2, y+4, z+4), project(u+w+.2, y, z+4)], color, extra))
-    # A roof service core and subdued perimeter lights give every tower depth.
-    top = height + 5
-    parts.append(polygon([project(u+6, v+9, top), project(u+20, v+9, top), project(u+20, v+24, top), project(u+6, v+24, top)], "#647399"))
-    parts.append(world_line((u, v+d, height), (u+w, v+d, height), "#9c8bff", 1.3))
-    if height > 120:
-        parts.append(world_line((u+14, v+16, height+5), (u+14, v+16, height+19), "#a2b1d3"))
-        x, y = project(u+14, v+16, height+20)
-        parts.append(f'<circle class="light beacon" cx="{x:.1f}" cy="{y:.1f}" r="1.8" fill="#75e8ee" filter="url(#glow)"/>')
+    if style in (0, 3):
+        for x in (u+1, u+w-1):
+            parts.append(world_line((x, v+d, body*.24), (x, v+d, body-1), accent, 1.3))
+    elif style == 1:
+        for z in range(12, int(body-4), 24):
+            parts.append(world_line((u, v+d, z), (u+w, v+d, z), "#758bd0", 1.4))
+            parts.append(world_line((u+w, v+d, z), (u+w, v, z), "#415582", 1.4))
+    inset = (7, 2, 4, 5)[style]
+    parts.append(block(u+inset, v+inset, w-2*inset, d-2*inset, body, height,
+                       "#455982", "#253461", "#7686ba"))
+    if style == 2:
+        parts.append(polygon(rectangle(u+inset, v+inset, w-2*inset, d-2*inset, height),
+                             "none", f'stroke="{accent}" stroke-width="1.6"'))
+    if height > 100 and style != 1:
+        z = height + (22 if style == 3 else 14)
+        a, b = u+w/2, v+d/2
+        parts.append(world_line((a, b, height), (a, b, z), "#a5bce7", 1.2))
+        x, y = project(a, b, z)
+        parts.append(f'<circle class="light beacon" cx="{x:.1f}" cy="{y:.1f}" r="2.3" fill="#ff91ae" filter="url(#glow)"/>')
+    return "".join(parts)
+
+
+def tree(u, v, seed) -> str:
+    x, y = project(u, v)
+    h = 12 + seed * 7 % 15
+    left, right = (("#ac78b1", "#704c96") if seed % 11 == 0 else
+                   ("#4db9a1", "#207e7d") if seed % 3 else ("#32a19b", "#1a656c"))
+    return (f'<ellipse cx="{x+2:.1f}" cy="{y:.1f}" rx="8" ry="2.8" fill="#08182c"/>'
+            + world_line((u, v, 0), (u, v, 9), "#a09184", 1.7)
+            + polygon([(x, y-h), (x-7, y-7), (x, y-4)], left)
+            + polygon([(x, y-h), (x+7, y-7), (x, y-4)], right))
+
+
+def park(u, v, week) -> str:
+    parts = [polygon(rectangle(u, v, 30, 38), "#173f4b"),
+             world_line((u, v+17, 0), (u+30, v+17, 0), "#527881", 2.3)]
+    if week % 4 == 0:
+        parts.append(polygon(rectangle(u+3, v+21, 23, 14), "#2182a0", 'stroke="#58bac3"'))
+        parts.append(world_line((u+6, v+29, 0), (u+13, v+29, 0), "#77d3dd"))
+    else:
+        parts.append(tree(u+6, v+30, week+3))
+    parts.append(tree(u+9, v+8, week))
+    parts.append(tree(u+23, v+12, week+7))
     return "".join(parts)
 
 
 def lot(week: int, intensity: int) -> str:
     row, column = divmod(week, 13)
-    u, v = 12 + column * 48, 15 + row * 78
-    base = polygon([project(u-3, v-4), project(u+32, v-4), project(u+32, v+43), project(u-3, v+43)], "#12203a", 'stroke="#273553" stroke-width="0.7"')
+    u, v = 10 + column * 48, 13 + row * 78
+    latest = week == 51
+    rim = GOLD if latest else "#3d5677"
+    parts = [polygon(rectangle(u-4, v-4, 38, 46), "#182f45",
+                     f'stroke="{rim}" stroke-width="{2.5 if latest else .8}"')]
     if intensity:
-        # Remove the upstream 10px baseline; preserve the rounded log scale.
         height = 25 + (intensity - 10) / 130 * 150
-        content = tower(u, v, height, week)
+        parts.append(tower(u, v, height, week, GOLD if latest else peak_color(intensity)))
     else:
-        # Empty weeks remain parks, never fabricated contribution buildings.
-        content = ""
-        for a, b in ((8, 8), (18, 28)):
-            x, y = project(u+a, v+b)
-            content += f'<ellipse cx="{x:.1f}" cy="{y:.1f}" rx="5" ry="2" fill="#091627"/>'
-            content += polygon([project(u+a-3, v+b, 2), project(u+a, v+b-4, 8), project(u+a+4, v+b, 3), project(u+a, v+b+4, 1)], "#25464d")
-        content += world_line((u+3, v+39, 1), (u+24, v+39, 1), "#37505e", .7)
-    return f'<g class="lot" data-week="{week}" data-intensity="{intensity}">{base}{content}</g>'
+        parts.append(park(u, v, week))
+    if latest:
+        # Keep the marker outside the building silhouettes, even for a park.
+        x, y = project(u+34, v+19, 2)
+        parts.append(f'<g class="latest"><path d="M{x:.1f},{y:.1f}l44,31h24" fill="none" stroke="{GOLD}" stroke-width="1.5"/>'
+                     f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4" fill="{GOLD}" filter="url(#glow)"/>'
+                     f'<text x="{x+77:.1f}" y="{y+36:.1f}" font-family="monospace" font-size="16" '
+                     f'font-weight="700" fill="{GOLD}" letter-spacing="1.6">LATEST</text></g>')
+    return f'<g class="lot" data-week="{week}" data-intensity="{intensity}">{"".join(parts)}</g>'
 
 
-def transit(front: bool = True) -> str:
+def skyline() -> str:
+    """Distant silhouettes and reflections sit behind the 52 data lots."""
     parts = []
-    if front:
-        for v in (337, 345):
-            parts.append(world_line((-28, v, 2), (652, v, 2), "#6b7397", 1.1))
-        for u in range(-24, 652, 14):
-            parts.append(world_line((u, 335, 2), (u, 347, 2), "#3d4162", 1.8))
-        start, end = project(-24, 341, 9), project(651, 341, 9)
-        path = f'M {start[0]:.1f},{start[1]:.1f} L {end[0]:.1f},{end[1]:.1f}'
-        cars = []
-        for x in (-65, -41, -17):
-            cars += [f'<rect x="{x}" y="-7" width="22" height="9" rx="2" fill="#b0b4dd"/>',
-                     f'<rect x="{x+2}" y="-6" width="18" height="2" fill="#6c6cc8"/>',
-                     f'<rect x="{x+3}" y="-3" width="15" height="2" fill="#a2f2ed"/>']
-        parts.append(f'<g class="moving train"><animateMotion dur="28s" repeatCount="indefinite" rotate="auto" path="{path}"/>{"".join(cars)}<circle cx="5" cy="-2" r="2" fill="#d4fff9" filter="url(#glow)"/></g>')
-    # Rear traffic is painted before the towers, so it cannot float over them.
-    for index, (v, reverse) in enumerate(((315, True),) if front else ((-15, False),)):
-        a, b = project(-20, v, 3), project(650, v, 3)
-        if reverse:
-            a, b = b, a
-        route = f'M {a[0]:.1f},{a[1]:.1f} L {b[0]:.1f},{b[1]:.1f}'
-        parts.append(f'<g class="moving traffic"><animateMotion dur="{19+index*9}s" repeatCount="indefinite" rotate="auto" path="{route}"/><rect x="-7" y="-3" width="13" height="6" rx="2" fill="#8b8cd5"/><rect x="-3" y="-2" width="5" height="3" fill="#314366"/><circle cx="6" cy="-2" r="1" fill="#c1ffef"/><circle cx="6" cy="2" r="1" fill="#c1ffef"/></g>')
+    for i in range(88):
+        x, y = 20 + (i * 173) % 1160, 106 + (i * 71) % 162
+        parts.append(f'<circle class="light star" cx="{x}" cy="{y}" r="{1.4 if i%6==0 else .8}" '
+                     f'fill="#c3d4ff" style="animation-delay:-{i%13}s"/>')
+    parts.append('''<circle cx="999" cy="182" r="58" fill="#c3caff" filter="url(#haze)" opacity=".26"/>
+<path d="M1015 146A39 39 0 1 0 1035 195A34 34 0 0 1 1015 146Z" fill="#f6f0ff"/>
+<path d="M69 179h124l65 4H126ZM912 199h133l-51 4h-127ZM1002 213h119l39 3h-128Z" fill="#aca0e4" opacity=".32"/>''')
+    # The back layer fades into the sky. Reflections end well above the timeline.
+    for layer, (count, color) in enumerate(((54, "#373765"), (38, "#1b2048"))):
+        for i in range(count):
+            x = i * 1200 // count
+            w = 1200 // count - 3
+            h = 24 + (i * (53 + i) + 17 * layer) % (103 - 26 * layer)
+            y = 338 - h
+            parts.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{color}"/>')
+            if i % 3 == 0:
+                parts.append(f'<path d="M{x+5} {y}v-9h{w-10}v9Z" fill="{color}"/>')
+                parts.append(f'<path d="M{x+10} {y-9}v-12" stroke="{color}" stroke-width="1.5"/>')
+            if layer:
+                parts.append(f'<path d="M{x+6} {y+7}v{h-12}M{x+w-7} {y+12}v{h-18}" '
+                             f'stroke="#8c91ca" stroke-width="3" stroke-dasharray="2 6" opacity=".4"/>')
+    parts.append('<rect x="0" y="338" width="1200" height="192" fill="url(#water)"/>')
+    for i in range(105):
+        x, y = 8 + i*151 % 1154, 342 + (i*73 % 91)
+        parts.append(f'<path d="M{x} {y}h{6+i%25}" stroke="#a7aaff" opacity="{.33 if i%5 else .1}"/>')
     return "".join(parts)
 
 
+def island() -> str:
+    roof = rectangle(-34, -30, 694, 387)
+    base = rectangle(-34, -30, 694, 387, -19)
+    parts = [
+        polygon([roof[1], roof[2], base[2], base[1]], "#252f57"),
+        polygon([roof[2], roof[3], base[3], base[2]], "#101938"),
+        polygon(roof, "url(#ground)", 'stroke="#687da9" stroke-width="1.2"'),
+        world_line((-33, 357, -5), (660, 357, -5), "#675ddd", 2),
+        world_line((660, 357, -5), (660, -30, -5), "#65bedb", 2),
+    ]
+    for u in range(0, 625, 48):
+        parts.append(world_line((u, -22, 1), (u, 316, 1), "#364568", 1))
+    for v in (REAR_ROAD, 64, 142, 220, 301, FRONT_ROAD):
+        parts.append(world_line((-24, v, 1), (652, v, 1), "#0a1229", 9, 'class="street"'))
+        parts.append(world_line((-24, v, 1), (652, v, 1), "#7082a8", .9, 'stroke-dasharray="5 10"'))
+    for u in range(-10, 652, 96):
+        for v in (-12, 326):
+            x, y = project(u, v, 15)
+            parts.append(world_line((u, v, 0), (u, v, 15), "#8896bc", 1.2))
+            parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="2.4" fill="#ffe0a6" filter="url(#glow)"/>')
+    return "".join(parts)
+
+
+def vehicle(kind: str, start, end, duration: int, body: str) -> str:
+    """Anchor the vehicle on its lane even in viewers without SMIL."""
+    x, y = project(*start)
+    x2, y2 = project(*end)
+    angle = math.degrees(math.atan2(y2-y, x2-x))
+    distance = math.hypot(x2-x, y2-y)
+    return (f'<g class="moving {kind}" transform="translate({x:.2f} {y:.2f}) rotate({angle:.3f})">'
+            f'<g><animateMotion dur="{duration}s" repeatCount="indefinite" path="M0 0H{distance:.2f}"/>'
+            f'{body}</g></g>')
+
+
+def traffic(road: int, reverse: bool) -> str:
+    # Use the road's actual projected centerline, including its elevation.
+    start, end = (-15, road, 1), (643, road, 1)
+    if reverse:
+        start, end = end, start
+    car = '''
+<rect x="-7" y="-3" width="14" height="6" rx="2" fill="#b5aeff"/>
+<rect x="-4" y="-2" width="7" height="4" rx="1" fill="#32456c"/>
+<path d="M6 -2v4" stroke="#c1ffef" stroke-width="2"/>
+<path d="M-6 -2v4" stroke="#ff816f" stroke-width="1.5"/>'''
+    return vehicle("traffic", start, end, 23 if reverse else 19, car)
+
+
+def railway() -> str:
+    parts = []
+    for v in (337, 345):
+        parts.append(world_line((-28, v, 2), (652, v, 2), "#98a4c7", 1.1))
+    for u in range(-24, 652, 14):
+        parts.append(world_line((u, 335, 2), (u, 347, 2), "#475378", 1.8))
+    # Leave room on the track for the entire train at both ends of the path.
+    cars = []
+    for x in (-73, -47, -21):
+        cars.append(f'<rect x="{x}" y="-7" width="24" height="10" rx="2" fill="#e4eaff"/>'
+                    f'<rect x="{x+1}" y="-5" width="22" height="5" fill="#32456b"/>'
+                    f'<path d="M{x+3} -2.5h18" stroke="#77fff0" stroke-width="3" stroke-dasharray="3 2"/>'
+                    f'<path d="M{x+1} 1h22" stroke="#e763a0" stroke-width="1.5"/>')
+    cars.append('<circle cx="4" cy="-2" r="2" fill="#d4fff9" filter="url(#glow)"/>')
+    parts.append(vehicle("train", (52, 341, 5), (638, 341, 5), 28, "".join(cars)))
+    return "".join(parts)
+
+
+def timeline(heights: list[int]) -> str:
+    """A second, unobstructed view of the same lots, oldest first."""
+    parts = ['<g id="timeline" font-family="monospace" font-size="15" fill="#b3c6e8">']
+    for i, value in enumerate(heights):
+        x = 52 + i * 21 + (i // 13) * 3
+        h = 5 if not value else 10 + round((value - 10) * 30 / 130)
+        parts.append(f'<rect class="week" x="{x}" y="{665-h}" width="16" height="{h}" '
+                     f'rx="2" fill="{peak_color(value)}"/>')
+        if i == 51:
+            parts.append(f'<rect x="{x-3}" y="{662-h}" width="22" height="{h+6}" rx="4" '
+                         f'fill="none" stroke="{GOLD}" stroke-width="2"/>')
+    parts.append(f'''<text x="52" y="696" letter-spacing="1.8">OLDEST</text>
+<text x="1148" y="696" text-anchor="end" letter-spacing="1.8" fill="{GOLD}">LATEST</text>
+<text x="440" y="696" letter-spacing="1.5">WEEKLY PEAK</text>
+<path d="M582 683v15" stroke="#566588"/>
+<text x="600" y="696">LOW</text><text x="714" y="696">HIGH</text>''')
+    for index, level in enumerate((11, 70, 140)):
+        parts.append(f'<rect x="{640+index*21}" y="684" width="16" height="12" rx="2" fill="{peak_color(level)}"/>')
+    return "".join(parts) + "</g>"
+
+
+def header(total: int, active: int, streak: int) -> str:
+    # The total is the entire GitHub calendar, independently of the 52-lot window.
+    parts = ['''<g font-family="Arial, sans-serif" fill="#eef4ff">
+<path d="M52 62V43l9-4v23ZM65 62V28l9-4v38ZM78 62V37l9 4v21Z" fill="#65f7dc"/>
+<text x="102" y="62" font-size="42" font-weight="700" letter-spacing="3">NIGHT CITY</text>
+<text x="52" y="94" fill="#adbfe9" font-family="monospace" font-size="16" letter-spacing="2">JORGE LANA / GITHUB ACTIVITY</text>
+<path d="M785 31v60M983 31v60" stroke="#334262" stroke-width="1.5"/>''']
+    metrics = [
+        (665, total, "CONTRIBUTIONS", "#eef4ff"),
+        (884, f"{active} / 52", "ACTIVE WEEKS", MINT),
+        (1079, streak, "WEEK STREAK", GOLD),
+    ]
+    for x, count, label, color in metrics:
+        parts.append(f'<text x="{x}" y="61" text-anchor="middle" font-size="36" font-weight="700" fill="{color}">{count}</text>'
+                     f'<text x="{x}" y="91" text-anchor="middle" font-family="monospace" letter-spacing="1.5" '
+                     f'font-size="15" fill="#b2c4e6">{label}</text>')
+    return "".join(parts) + "</g>"
+
+
 def render_svg(heights: list[int], total: int) -> str:
-    if (len(heights) != 52 or any(type(h) is not int or not 0 <= h <= 140 for h in heights)
+    if (len(heights) != 52 or any(type(h) is not int or not (h == 0 or 11 <= h <= 140) for h in heights)
             or type(total) is not int or not 0 <= total <= 10**9):
         raise ValueError("Expected 52 bounded integer intensities and a contribution total")
-    background = []
-    for index in range(65):
-        x, y = 28 + index * 173 % 1140, 20 + index * 71 % 270
-        background.append(f'<circle class="light star" cx="{x}" cy="{y}" r="{.6 if index%4 else 1}" fill="#849dc9" style="animation-delay:-{index%13}s"/>')
-    for index in range(28):
-        x, height = 40 + index * 41, 20 + (index * 37) % 93
-        background.append(f'<rect x="{x}" y="{320-height}" width="25" height="{height}" fill="#1c2a47" opacity="0.45"/>')
-        background.append(polygon([(x+25, 320-height), (x+32, 315-height), (x+32,315), (x+25,320)], "#26314f", 'opacity="0.3"'))
-    corners = [(-34, -30), (660, -30), (660, 357), (-34, 357)]
-    roof = [project(u, v) for u, v in corners]
-    base = [project(u, v, -18) for u, v in corners]
-    platform = polygon([roof[1], roof[2], base[2], base[1]], "#161f37")
-    platform += polygon([roof[2], roof[3], base[3], base[2]], "#0c1428")
-    platform += polygon(roof, "url(#ground)", 'stroke="#47517c" stroke-width="1.2"')
-    streets = []
-    for u in range(0, 625, 48):
-        streets.append(world_line((u, -22, 1), (u, 316, 1), "#293751", 1))
-    for v in (0, 64, 142, 220, 301, 315):
-        streets.append(world_line((-24, v, 1), (652, v, 1), "#0b1326", 9))
-        streets.append(world_line((-24, v, 1.2), (652, v, 1.2), "#52617b", .6, 'stroke-dasharray="4 11"'))
-    for v in (-25, 352):
-        streets.append(world_line((-29, v, 1), (655, v, 1), "#6669b6", 1.2))
-    # Painter's order follows world depth, not contribution value.
+    # Painter's order follows world depth. Compute the streak in calendar order.
     order = sorted(range(52), key=lambda i: (i % 13) * 48 + (i // 13) * 78)
     buildings = "".join(lot(i, heights[i]) for i in order)
     active = sum(h > 0 for h in heights)
-    return f'''<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="720" viewBox="0 0 1200 720" data-theme="dark-isometric-v1" role="img" aria-label="Jorge-Lana's dark isometric contribution city">
+    streak = sum(1 for _ in takewhile(bool, reversed(heights)))
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="720" viewBox="0 0 1200 720" data-theme="dark-isometric-v1" id="night-city-v2" role="img" aria-label="Night City for Jorge-Lana. {total} calendar contributions. {active} active weeks of 52. Weekly streak: {streak}.">
 <title>Night City — Jorge-Lana</title>
-<desc>52 weekly lots. Building heights show relative weekly peak contribution intensity from GitWorld; empty weeks are parks. Background skyline and transit are decorative. Animated SVG, not interactive 3D.</desc>
+<desc>Jorge-Lana's GitWorld · {total} contributions across the GitHub calendar.
+{active} of 52 weeks active. Consecutive active weeks ending at the latest lot: {streak}.
+Towers and bars show relative weekly peaks. Parks indicate zero activity. The timeline runs from oldest to latest. The skyline is decorative.</desc>
 <defs>
-<linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#070c1c"/><stop offset="65%" stop-color="#131c38"/><stop offset="100%" stop-color="#0b1122"/></linearGradient>
-<linearGradient id="ground" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#202b48"/><stop offset="100%" stop-color="#101c32"/></linearGradient>
-<filter id="glow"><feGaussianBlur stdDeviation="2" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
-<filter id="haze"><feGaussianBlur stdDeviation="18"/></filter>
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#080d23"/><stop offset="24%" stop-color="#222855"/><stop offset="47%" stop-color="#8c699f"/><stop offset="68%" stop-color="#0b142d"/><stop offset="100%" stop-color="#080f25"/></linearGradient>
+<linearGradient id="water" x2="0" y2="1"><stop stop-color="#36376d"/><stop offset="60%" stop-color="#141e42"/><stop offset="100%" stop-color="#0b142d"/></linearGradient>
+<linearGradient id="ground" x2="0" y2="1"><stop stop-color="#24375e"/><stop offset="100%" stop-color="#122041"/></linearGradient>
+<linearGradient id="glass" x2="0" y2="1"><stop stop-color="#535baf"/><stop offset="100%" stop-color="#253660"/></linearGradient>
+<linearGradient id="shade" x2="0" y2="1"><stop stop-color="#293b75"/><stop offset="100%" stop-color="#101d39"/></linearGradient>
+<filter id="glow" x="-150%" y="-150%" width="400%" height="400%"><feGaussianBlur stdDeviation="2.5" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<filter id="haze" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="18"/></filter>
 </defs>
 <rect width="1200" height="720" rx="18" fill="url(#sky)"/>
-<rect x=".5" y=".5" width="1199" height="719" rx="18" fill="none" stroke="#293350"/>
-<ellipse cx="610" cy="350" rx="425" ry="100" fill="#564bba" opacity="0.09" filter="url(#haze)"/>
-{"".join(background)}
-<g font-family="monospace">
-<circle cx="50" cy="39" r="3" fill="#7ee6df" filter="url(#glow)"/>
-<text x="65" y="43" fill="#a1a9c9" font-size="11" letter-spacing="2">JORGE LANA / ACTIVITY ATLAS</text>
-<text x="1150" y="43" text-anchor="end" fill="#767caa" font-size="11" letter-spacing="2">NIGHT DISTRICT · 01</text>
-<text x="48" y="95" font-size="37" font-weight="700" fill="#e3e9fc" letter-spacing="3">NIGHT CITY</text>
-<text x="50" y="122" font-size="12" fill="#8797bb">52 weekly lots · relative peak intensity · updated daily</text>
-<text x="50" y="151" font-size="13" fill="#aabde1">Jorge-Lana's GitWorld · {total} contributions</text>
-</g>
-<ellipse cx="600" cy="610" rx="410" ry="32" fill="#040916" opacity="0.7" filter="url(#haze)"/>
-{platform}{"".join(streets)}{transit(False)}
+{skyline()}
+<ellipse cx="580" cy="464" rx="420" ry="108" fill="#040916" opacity=".7" filter="url(#haze)"/>
+{island()}{traffic(REAR_ROAD, False)}
 {buildings}
-{transit()}
-<g class="moving fog" opacity="0.06" filter="url(#haze)"><ellipse cx="570" cy="337" rx="380" ry="14" fill="#9f9bdd"/><ellipse cx="550" cy="485" rx="220" ry="9" fill="#7e9bce"/></g>
-<g font-family="monospace" font-size="10" fill="#8e9cbb">
-<line x1="50" y1="660" x2="1150" y2="660" stroke="#28334e"/>
-<circle cx="55" cy="685" r="3" fill="#8c8ee3"/><text x="68" y="689">{active:02d} ACTIVE WEEKS / 52 LOTS</text>
-<text x="600" y="689" text-anchor="middle">LOW — RELATIVE WEEKLY PEAK — HIGH</text>
-<text x="1150" y="689" text-anchor="end">PARKS = ZERO ACTIVITY</text>
-</g>
+{traffic(FRONT_ROAD, True)}{railway()}
+<g class="moving fog" opacity=".06" filter="url(#haze)"><ellipse cx="570" cy="337" rx="380" ry="14" fill="#9f9bdd"/><ellipse cx="550" cy="485" rx="220" ry="9" fill="#7e9bce"/></g>
+{header(total, active, streak)}
+{timeline(heights)}
+<rect x=".5" y=".5" width="1199" height="719" rx="18" fill="none" stroke="#364669"/>
 <style>
 .star {{ animation: breathe 9s ease-in-out infinite alternate; }}
 .window {{ animation: windows 19s ease-in-out infinite; }}

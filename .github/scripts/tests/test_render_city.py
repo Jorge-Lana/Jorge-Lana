@@ -1,5 +1,6 @@
 """Regression checks for the deterministic, contribution-driven dark renderer."""
 
+import math
 from pathlib import Path
 import re
 import runpy
@@ -56,6 +57,82 @@ class DarkRendererTests(unittest.TestCase):
         expected[0], expected[25], expected[51] = 11, 75, 140
         self.assertEqual(heights, expected)
         self.assertEqual(total, 102)
+
+    def test_calendar_total_active_count_and_trailing_streak_are_independent(self):
+        cases = [
+            ([0] * 52, 0, 0),
+            ([140] * 52, 52, 52),
+            ([70] * 51 + [0], 51, 0),
+            ([11] * 49 + [0, 70, 140], 51, 2),
+            ([0] * 51 + [11], 1, 1),
+        ]
+        for heights, active, streak in cases:
+            with self.subTest(active=active, streak=streak):
+                # The full calendar may include contributions outside these lots.
+                root = ET.fromstring(render_svg(heights, 731))
+                texts = [item.text for item in root.iter(NS + "text")]
+                self.assertEqual(texts[texts.index("CONTRIBUTIONS") - 1], "731")
+                self.assertEqual(texts[texts.index("ACTIVE WEEKS") - 1], f"{active} / 52")
+                self.assertEqual(texts[texts.index("WEEK STREAK") - 1], str(streak))
+
+    def test_timeline_preserves_calendar_order_and_relative_heights(self):
+        # Include weeks on each side of a row boundary and repeat a peak.
+        peaks = {0: 140, 12: 11, 13: 70, 25: 140, 51: 11}
+        heights = [peaks.get(i, 0) for i in range(52)]
+        root = ET.fromstring(render_svg(heights, 100))
+        bars = root.findall(".//*[@id='timeline']/*[@class='week']")
+        self.assertEqual(len(bars), 52)
+        xs = [float(bar.get("x")) for bar in bars]
+        self.assertTrue(all(a < b for a, b in zip(xs, xs[1:])))
+        sizes = [float(bar.get("height")) for bar in bars]
+        baseline = min(sizes)
+        self.assertEqual({i for i, h in enumerate(sizes) if h > baseline}, set(peaks))
+        self.assertLess(sizes[12], sizes[13])
+        self.assertLess(sizes[13], sizes[0])
+        self.assertEqual(sizes[0], sizes[25])
+        self.assertEqual(sizes[12], sizes[51])
+
+    def test_latest_marker_stays_on_final_lot_even_when_it_is_a_park(self):
+        for intensity in (0, 11, 140):
+            with self.subTest(intensity=intensity):
+                root = ET.fromstring(render_svg([70] * 51 + [intensity], 180))
+                markers = root.findall(".//*[@class='latest']")
+                self.assertEqual(len(markers), 1)
+                latest = root.find(".//*[@data-week='51']")
+                self.assertIn(markers[0], latest)
+                self.assertEqual(latest.get("data-intensity"), str(intensity))
+                has_windows = any("window" in item.get("class", "").split() for item in latest.iter())
+                self.assertEqual(has_windows, bool(intensity))
+
+    def test_four_tower_shapes_at_the_same_position_and_height(self):
+        shapes = set()
+        for week in range(4):
+            tower = renderer["tower"](0, 0, 120, week, "#ffffff")
+            root = ET.fromstring(f"<svg>{tower}</svg>")
+            shapes.add(tuple(face.get("points") for face in root.iter("polygon")))
+        self.assertEqual(len(shapes), 4)
+
+    def test_both_cars_travel_on_the_outer_streets(self):
+        root = ET.fromstring(render_svg([0] * 52, 0))
+        streets = root.findall(".//*[@class='street']")
+        cars = root.findall(".//*[@class='moving traffic']")
+        self.assertEqual(len(cars), 2)
+        for car, street in zip(cars, (streets[0], streets[-1])):
+            # Check both endpoints against the actual road drawn in the SVG.
+            a, b, c, d = map(float, re.findall(r"-?\d+(?:\.\d+)?", street.get("d")))
+            x, y, degrees = map(float, re.findall(r"-?\d+(?:\.\d+)?", car.get("transform")))
+            distance = float(car.find(".//" + NS + "animateMotion").get("path").split("H")[1])
+            angle = math.radians(degrees)
+            for offset in (0, distance):
+                px, py = x + offset * math.cos(angle), y + offset * math.sin(angle)
+                self.assertLess(a, px)
+                self.assertLess(px, c)
+                self.assertAlmostEqual(py, b + (px-a) * (d-b) / (c-a), delta=.15)
+
+    def test_unreachable_positive_intensities_are_rejected(self):
+        for value in range(1, 11):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                render_svg([0] * 51 + [value], 100)
 
     def test_full_max_calendar_is_deterministic_and_contribution_labeled(self):
         heights, total = self.load(self.flat_with_columns([(i, 140) for i in range(52)]))
