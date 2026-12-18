@@ -37,8 +37,10 @@ I work on infrastructure at **MPMT** (Ministério Público de Mato Grosso), wher
 
 <p align="center">
   <img src="assets/fortinet-nse-1-certified-in-cybersecurity.webp" width="136" height="136" alt="Fortinet NSE 1 badge" />
+  &nbsp;
+  <img src="assets/fortinet-nse-2-certified-in-cybersecurity.webp" width="136" height="136" alt="Fortinet NSE 2 badge" />
   <br />
-  <strong>Fortinet NSE 1</strong><br />
+  <strong>Fortinet NSE 1</strong> · <strong>Fortinet NSE 2</strong><br />
   Certified in Cybersecurity
 </p>
 
